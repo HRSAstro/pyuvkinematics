@@ -16,8 +16,13 @@ dependencies = [
     "astropy",
     "matplotlib",
     "autofit",
-    "autogalaxy",
-    "autoarray",
+    # lockstep with pyuvimage: 2026.12.12.1 negates v inside autoarray (the
+    # sky-frame convention pyuvimage used to apply itself); older releases
+    # would mirror every image in declination
+    "autogalaxy>=2026.12.12.1",
+    "autoarray>=2026.12.12.1",
+    # autoarray's non-negative Cholesky updates; without it positivity is slow
+    "numba",
     # data handling, transformers, primary beam and the freeform (phase-1)
     # surface-brightness reconstruction all come from pyuvimage
     "pyuvimage",

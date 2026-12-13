@@ -52,12 +52,16 @@ class MatrixDFT:
     rules it out for a search of thousands of evaluations. Here
     ``E = exp(-2 pi i (x u + y v))`` is built once, so a forward model is a
     matrix-vector product. Same grid, same phase convention, same answer to
-    rounding.
+    rounding. The transformer's (u, v) are the measurement set's (autoarray
+    >= 2026.12.12.1 negates v itself); the phase uses the grid's frame,
+    pyuvimage's `sky_frame_uv`.
     """
 
     def __init__(self, transformer):
+        from .uvdata import sky_frame_uv
+
         grid = np.asarray(transformer.grid.array, float)        # (n_pix, 2) radians, (y, x)
-        uv = np.asarray(transformer.uv_wavelengths, float)      # (n_vis, 2)
+        uv = sky_frame_uv(transformer.uv_wavelengths)           # (n_vis, 2), grid's frame
         phase = -2.0 * np.pi * (np.outer(uv[:, 0], grid[:, 1]) + np.outer(uv[:, 1], grid[:, 0]))
         self.matrix = np.exp(1j * phase)                         # (n_vis, n_pix)
         self.inner = transformer

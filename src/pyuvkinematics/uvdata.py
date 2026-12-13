@@ -15,12 +15,14 @@ import numpy as np
 
 from pyuvimage.uvdata import (  # noqa: F401  (re-exported)
     C_M_S,
-    V_SIGN,
     MultiSpwUVData,
     UVData,
+    pooled_noise,
     read_dataset,
     recompute_noise,
     shift_image_centre,
+    sky_frame_uv,
+    with_pooled_noise,
 )
 
 
