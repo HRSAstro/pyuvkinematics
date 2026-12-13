@@ -11,7 +11,10 @@ re-convolved; dirty images appear only as diagnostics. Data handling is
 uv conventions — so a pyuvkinematics cube and a pyuvimage image of the same data sit
 on the same sky. 
 
-Note - these installation instructions assume a working version of pyuvimage is installed. See pyuvimage documentation for more information.
+Note - these installation instructions assume a working version of pyuvimage is
+installed. See pyuvimage documentation for more information. pyuvimage needs
+**autoarray / autogalaxy ≥ 2026.10.23.1** (matrix-free path, sparse Matérn,
+dataset primary beam for `--pb-in-model`); pyuvkinematics pins the same.
 
 ## Install
 
@@ -19,6 +22,8 @@ Note - these installation instructions assume a working version of pyuvimage is 
 pip install -e pyuvimage
 pip install -e . --no-deps
 pip install kinms galpak==1.34.0   # optional backends
+# if an older git autoarray (version 9999…) is still installed:
+# pip install --force-reinstall --no-deps "autoarray>=2026.10.23.1" "autogalaxy>=2026.10.23.1"
 ```
 
 The `bbarolo` backend needs a from-source [pyBBarolo](https://bbarolo.readthedocs.io/)
@@ -175,24 +180,22 @@ is not).
 ### Surface brightness (`surface_brightness.type`)
 
 - `analytic` — exponential disc (`intensity`, `scale_radius`).
-- `freeform` — the line channels are collapsed in the
-uv-plane (moment-0 in visibility space) and imaged with pyuvimage; the
+- `freeform` — pyuvimage reconstructs the line morphology; the
 primary-beam-corrected, S/N-masked map (Jy km/s per pixel) fixes the
 morphology and `intensity`, and only the kinematics are fitted (give
-`intensity` a prior to let the map rescale). `thindisk` reads the map
-per pixel; `kinms` samples it as clouds; `bbarolo` builds ring kinematics
-then rescales each sky pixel to the map. The reconstruction is written to
-`out/surface_brightness/`; a ready map can be given with `map_fits` (plus
-`uncertainty_fits` for the S/N mask) — its orientation and centre are
-checked against the data. Freeform asks pyuvimage for
-`uncertainty="statistical"` by default (override with
-`surface_brightness.pyuvimage.uncertainty`: `none` / `statistical` /
-`bayesian`). Because the map and the kinematics come from the
-same visibilities, the kinematic errors leave out the map's uncertainty;
-`morphology_samples: N` re-fits N maps perturbed by their per-pixel 1σ and
-reports the scatter (`morphology` in `best_fit_parameters.json`, with
-`errors_total_1sigma`). The perturbation is per pixel and independent, so
-it is an estimate, not a marginalisation.
+`intensity` a prior to let the map rescale). By default
+(`imaging: "mfs"`, matching pyuvimage) channels are collapsed in the
+uv-plane and imaged as one sky; set `imaging: "cube"` for per-channel
+Hilbert–Delaunay maps integrated to moment-0.
+`thindisk` reads the map per pixel; `kinms` samples it as clouds;
+`bbarolo` builds ring kinematics then rescales each sky pixel to the map.
+Products are written to `out/surface_brightness/`. A ready map can be
+given with `map_fits` (plus `uncertainty_fits` for the S/N mask). Defaults:
+`mesh_type="hilbert"`, `uncertainty="statistical"` (override under
+`surface_brightness.pyuvimage`; also `pb_in_model`, `inversion`, …).
+`morphology_samples: N` requests N
+correlated posterior draws and re-fits each
+(`morphology` / `errors_total_1sigma`).
 
 
 
@@ -217,7 +220,7 @@ keys pass through to the PyAutoFit search (`n_live`, `nlive`, `nwalkers`/`nsteps
 | `samples.csv`                                                                     | the chain: free parameters, `log_likelihood`, `log_prior`, `log_posterior`, `weight` (PyAutoLens layout)                         |
 | `model_cube.fits`                                                                 | best-fit intrinsic sky, Jy/pixel per channel, with FREQ axis                                                                     |
 | `dirty_data.fits`, `dirty_model.fits`, `dirty_residual.fits`, `residual_snr.fits` | naturally weighted dirty cubes (Jy/beam) and the residual in σ                                                                   |
-| `moment_maps.png`                                                                 | moments 0, 1, 2 of the dirty data and dirty model, residual moment 0 in σ, moment 1/2 differences                                |
+| `moment_maps.png`                                                                 | moments 0, 1, 2 of the dirty data and dirty model (mom1/2 per-channel SNR mask), residual moment 0 in σ, moment 1/2 differences   |
 | `channel_maps.png`                                                                | every channel: dirty model and residual in σ                                                                                     |
 | `pv_diagram.png`                                                                  | position-velocity slices along the fitted major and minor axes with the projected rotation curve                                 |
 | `summary.png`, `cornerplot.png`                                                   | one-page overview (moments, spectrum, channel strips of data/model/resid÷σ); posterior corner (samplers)                         |

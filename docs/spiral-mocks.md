@@ -45,8 +45,8 @@ Each mock directory holds `dataset/`, `truth.json`, `truth_sb.fits`, and
 
 Freeform variants:
 
-- `settings_freeform.json` — pyuvimage default (adaptive) regularisation
-- `settings_freeform_matern.json` — Matérn (`pyuvimage.reg: matern`)
+- `settings_freeform.json` — freeform defaults (`imaging: cube`, Hilbert mesh, per-channel prior)
+- `settings_freeform_matern.json` — Matérn (`pyuvimage.reg: matern`; still cube + Hilbert)
 - `settings_*_nautilus.json` — same models with `search.method: nautilus`
 
 On a laptop, prefer `"number_of_cores": 1` for Nautilus: each worker rebuilds

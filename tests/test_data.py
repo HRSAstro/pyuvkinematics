@@ -140,9 +140,17 @@ def test_freeform_uncertainty_mode_helpers():
         _freeform_model_image(p, pb_correction=True, uncertainty_mode="bayesian"), bayes)
 
 
-def test_freeform_defaults_uncertainty_statistical(monkeypatch, tmp_path):
-    """pyuvimage's run default is uncertainty=none; freeform must request
-    statistical so the S/N mask and morphology_samples have a map."""
+def _fake_product(n=8, value=1.0, unc=0.2):
+    from types import SimpleNamespace
+    image = np.full((n, n), value)
+    return SimpleNamespace(
+        model_image=image, model_pbcor=image, model_bayesian=None,
+        uncertainty=unc * np.ones((n, n)), pb=None, posterior=None,
+    )
+
+
+def test_freeform_mfs_defaults(monkeypatch, tmp_path):
+    """Default imaging=mfs: collapse channels, hilbert + statistical unc."""
     from types import SimpleNamespace
 
     from pyuvkinematics import freeform
@@ -150,16 +158,11 @@ def test_freeform_defaults_uncertainty_statistical(monkeypatch, tmp_path):
 
     captured = {}
 
-    def fake_run(*args, **kwargs):
+    def fake_run(dataset, **kwargs):
+        captured["dataset"] = dataset
         captured.update(kwargs)
-        n = 8
-        image = np.ones((n, n))
-        p = SimpleNamespace(
-            model_image=image, model_pbcor=image, model_bayesian=None,
-            uncertainty=0.2 * image, pb=None,
-        )
         return SimpleNamespace(
-            products=[p],
+            products=[_fake_product()],
             geometry=SimpleNamespace(pixel_scale=0.1),
             parameters={"uncertainty": {"mode": "statistical", "terms": {}}},
         )
@@ -169,15 +172,163 @@ def test_freeform_defaults_uncertainty_statistical(monkeypatch, tmp_path):
     spectral = spectral_axis(uvd.frequencies, reference_frequency_ghz=230.0)
     sb, rec = freeform.reconstruct_surface_brightness(
         uvd, fov=2.0, spectral=spectral, out=tmp_path / "sb",
+        pb_factor=1.13,
     )
+    assert captured.get("mode") == "mfs"
+    assert captured["dataset"].n_chan == 1
+    assert captured.get("mesh_type") == "hilbert"
     assert captured.get("uncertainty") == "statistical"
-    assert "uncertainty_map" not in captured
-    assert rec["uncertainty_mode"] == "statistical"
+    assert captured.get("pb_factor") == 1.13
+    assert rec["imaging"] == "mfs"
+    assert rec["n_channels"] == 3
     assert sb.uncertainty_jykms is not None
-    # an explicit override is left alone
-    captured.clear()
-    freeform.reconstruct_surface_brightness(
-        uvd, fov=2.0, spectral=spectral, out=tmp_path / "sb2",
-        pyuvimage_kwargs={"uncertainty": "none"},
+
+
+def test_freeform_cube_override(monkeypatch, tmp_path):
+    """imaging=cube: no collapse, hilbert + per-channel prior."""
+    from types import SimpleNamespace
+
+    from pyuvkinematics import freeform
+    from pyuvkinematics.spectral import spectral_axis
+
+    captured = {}
+
+    def fake_run(dataset, **kwargs):
+        captured["dataset"] = dataset
+        captured.update(kwargs)
+        n_chan = int(np.asarray(dataset.frequencies).size)
+        products = [_fake_product(value=1.0 + 0.1 * i) for i in range(n_chan)]
+        return SimpleNamespace(
+            products=products,
+            geometry=SimpleNamespace(pixel_scale=0.1),
+            parameters={"uncertainty": {"mode": "statistical", "terms": {}}},
+        )
+
+    monkeypatch.setattr("pyuvimage.run", fake_run)
+    uvd, _ = mock.simulate_disc(n_vis=40, n_chan=3, sigma_jy=1e-3, seed=3)
+    spectral = spectral_axis(uvd.frequencies, reference_frequency_ghz=230.0)
+    sb, rec = freeform.reconstruct_surface_brightness(
+        uvd, fov=2.0, spectral=spectral, out=tmp_path / "sb",
+        imaging="cube", pb_factor=1.13,
     )
+    assert captured.get("mode") == "cube"
+    assert captured["dataset"].n_chan == 3
+    assert captured.get("mesh_type") == "hilbert"
+    assert captured.get("cube_prior") == "per-channel"
+    assert captured.get("cube_mesh") == "channel"
+    assert rec["imaging"] == "cube"
+    expect = (1.0 + 1.1 + 1.2) * spectral.dv_kms
+    assert np.allclose(sb.map_jykms, expect)
+
+
+def test_freeform_pb_in_model_passthrough(monkeypatch, tmp_path):
+    """surface_brightness.pyuvimage.pb_in_model reaches pyuvimage.run."""
+    from types import SimpleNamespace
+
+    from pyuvkinematics import freeform
+    from pyuvkinematics.spectral import spectral_axis
+
+    captured = {}
+
+    def fake_run(dataset, **kwargs):
+        captured.update(kwargs)
+        n_chan = int(np.asarray(dataset.frequencies).size)
+        products = [_fake_product() for _ in range(n_chan)]
+        return SimpleNamespace(
+            products=products,
+            geometry=SimpleNamespace(pixel_scale=0.1),
+            parameters={"uncertainty": {"mode": "none", "terms": {}}},
+        )
+
+    monkeypatch.setattr("pyuvimage.run", fake_run)
+    uvd, _ = mock.simulate_disc(n_vis=40, n_chan=2, sigma_jy=1e-3, seed=4)
+    spectral = spectral_axis(uvd.frequencies, reference_frequency_ghz=230.0)
+    freeform.reconstruct_surface_brightness(
+        uvd, fov=2.0, spectral=spectral, out=tmp_path / "sb",
+        pyuvimage_kwargs={"pb_in_model": True, "uncertainty": "none"},
+    )
+    assert captured.get("pb_in_model") is True
+
+
+def test_freeform_mfs_override_collapses(monkeypatch, tmp_path):
+    """imaging=mfs collapses channels and fits one MFS sky."""
+    from types import SimpleNamespace
+
+    from pyuvkinematics import freeform
+    from pyuvkinematics.spectral import spectral_axis
+
+    captured = {}
+
+    def fake_run(dataset, **kwargs):
+        captured["dataset"] = dataset
+        captured.update(kwargs)
+        return SimpleNamespace(
+            products=[_fake_product()],
+            geometry=SimpleNamespace(pixel_scale=0.1),
+            parameters={"uncertainty": {"mode": "statistical", "terms": {}}},
+        )
+
+    monkeypatch.setattr("pyuvimage.run", fake_run)
+    uvd, _ = mock.simulate_disc(n_vis=40, n_chan=3, sigma_jy=1e-3, seed=3)
+    spectral = spectral_axis(uvd.frequencies, reference_frequency_ghz=230.0)
+    sb, rec = freeform.reconstruct_surface_brightness(
+        uvd, fov=2.0, spectral=spectral, out=tmp_path / "sb", imaging="mfs",
+        pyuvimage_kwargs={"uncertainty": "none", "mesh_type": "rectangular"},
+    )
+    assert captured.get("mode") == "mfs"
+    assert captured["dataset"].n_chan == 1
+    assert captured["dataset"].meta.get("collapsed_channels") == 3
+    assert captured.get("mesh_type") == "rectangular"
     assert captured.get("uncertainty") == "none"
+    assert rec["imaging"] == "mfs"
+    assert sb.total_flux > 0
+
+
+def test_moment0_from_channel_maps():
+    from pyuvkinematics.freeform import (
+        moment0_from_channel_maps, moment0_uncertainty_from_channel_maps,
+    )
+
+    maps = np.array([
+        np.ones((2, 2)),
+        2 * np.ones((2, 2)),
+        3 * np.ones((2, 2)),
+    ])
+    dv = 10.0
+    mom0 = moment0_from_channel_maps(maps, dv)
+    assert np.allclose(mom0, 60.0)
+    unc = np.array([
+        0.1 * np.ones((2, 2)),
+        0.2 * np.ones((2, 2)),
+        0.2 * np.ones((2, 2)),
+    ])
+    mom0_unc = moment0_uncertainty_from_channel_maps(unc, dv)
+    expect = np.sqrt(0.1**2 + 0.2**2 + 0.2**2) * dv
+    assert np.allclose(mom0_unc, expect)
+
+
+def test_config_imaging_validation():
+    from pyuvkinematics import config
+
+    s = config.load_settings({"dataset": "d", "fov": 2.0})
+    assert s["surface_brightness"]["imaging"] == "mfs"
+    try:
+        config.load_settings({"dataset": "d", "fov": 2.0,
+                              "surface_brightness": {"imaging": "bad"}})
+        assert False, "expected ValueError"
+    except ValueError as exc:
+        assert "imaging" in str(exc)
+
+
+def test_freeform_perturbed_prefers_posterior_draws():
+    from pyuvkinematics.models.sb import FreeformSB
+
+    base = np.ones((4, 4))
+    offsets = np.stack([np.full((4, 4), 0.5), np.full((4, 4), -0.25)])
+    sb = FreeformSB(map_jykms=base, pixel_scale=0.1, uncertainty_jykms=0.1 * base,
+                    posterior_offsets_jykms=offsets)
+    p0 = sb.perturbed(0)
+    p1 = sb.perturbed(1)
+    assert np.allclose(p0.map_jykms, 1.5)
+    assert np.allclose(p1.map_jykms, 0.75)
+    assert "posterior draw" in p0.source

@@ -38,6 +38,7 @@
     "uncertainty_fits": null,
     "map_units": "jy_per_pixel_per_channel",
     "snr_threshold": 0.5,
+    "imaging": "mfs",
     "pyuvimage": {},
     "morphology_samples": 0
   },
@@ -50,6 +51,6 @@
   "write_cubes": true,
   "write_plots": true,
   "n_plot_channels": 12,
-  "moment_mask_snr": 5.0,
+  "moment_mask_snr": 3.0,
   "moment_mask_peak_fraction": 0.1
 }

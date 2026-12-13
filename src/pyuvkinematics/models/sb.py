@@ -44,15 +44,30 @@ class FreeformSB:
     source: str = "user"
     #: 1-sigma per-pixel uncertainty of the map in Jy km/s, when known
     uncertainty_jykms: np.ndarray | None = None
+    #: Correlated posterior offsets ``(n, ny, nx)`` from pyuvimage
+    #: ``--posterior-samples`` (preferred by ``perturbed`` when present).
+    posterior_offsets_jykms: np.ndarray | None = None
 
     @property
     def is_freeform(self) -> bool:
         return True
 
     def perturbed(self, seed: int) -> "FreeformSB":
-        """A realisation ``map + N(0, uncertainty)`` on the lit pixels, for
-        propagating the map's uncertainty; pixels are drawn independently,
-        which overstates small-scale and understates large-scale freedom."""
+        """A realisation of the map for morphology error propagation.
+
+        Prefers a correlated pyuvimage posterior draw when
+        ``posterior_offsets_jykms`` is set; otherwise ``map + N(0, σ)`` per
+        lit pixel (independent, which overstates small-scale freedom).
+        """
+        if self.posterior_offsets_jykms is not None and len(self.posterior_offsets_jykms):
+            i = int(seed) % len(self.posterior_offsets_jykms)
+            draw = self.map_jykms + self.posterior_offsets_jykms[i]
+            return FreeformSB(
+                map_jykms=np.clip(draw, 0.0, None), pixel_scale=self.pixel_scale,
+                source=f"{self.source} (posterior draw {i})",
+                uncertainty_jykms=self.uncertainty_jykms,
+                posterior_offsets_jykms=self.posterior_offsets_jykms,
+            )
         if self.uncertainty_jykms is None:
             raise ValueError("this map has no uncertainty to draw from")
         rng = np.random.default_rng(int(seed))
@@ -60,7 +75,8 @@ class FreeformSB:
         draw = self.map_jykms + np.where(lit, rng.normal(0.0, 1.0, self.shape) * self.uncertainty_jykms, 0.0)
         return FreeformSB(map_jykms=np.clip(draw, 0.0, None), pixel_scale=self.pixel_scale,
                           source=f"{self.source} (perturbed, seed {seed})",
-                          uncertainty_jykms=self.uncertainty_jykms)
+                          uncertainty_jykms=self.uncertainty_jykms,
+                          posterior_offsets_jykms=self.posterior_offsets_jykms)
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -81,7 +97,8 @@ class FreeformSB:
         """Zero every pixel below ``threshold_jykms`` (and every negative one)."""
         m = np.where(self.map_jykms >= max(threshold_jykms, 0.0), self.map_jykms, 0.0)
         return FreeformSB(map_jykms=m, pixel_scale=self.pixel_scale, source=self.source,
-                          uncertainty_jykms=self.uncertainty_jykms)
+                          uncertainty_jykms=self.uncertainty_jykms,
+                          posterior_offsets_jykms=self.posterior_offsets_jykms)
 
     def on_grid(self, yy: np.ndarray, xx: np.ndarray, pixel_scale: float) -> np.ndarray:
         """The map resampled onto another grid, in Jy km/s per *new* pixel.

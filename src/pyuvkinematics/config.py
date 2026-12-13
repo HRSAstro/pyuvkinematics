@@ -64,12 +64,20 @@ DEFAULTS: dict[str, Any] = {
         "uncertainty_fits": None,  # its 1-sigma map (pyuvimage uncertainty.fits); needed for the S/N mask
         "map_units": "jy_per_pixel_per_channel",  # or jy_kms_per_pixel
         "snr_threshold": 0.5,      # mask map pixels below this many sigma (model / uncertainty)
-        # extras to pyuvimage.run; freeform defaults uncertainty="statistical"
-        # (none|statistical|bayesian). Legacy uncertainty_map bool still works.
+        # freeform imaging: "mfs" (default, pyuvimage mode) = collapse channels
+        # in the uv-plane; "cube" = per-channel Hilbert–Delaunay then moment-0
+        "imaging": "mfs",
+        # extras to pyuvimage.run; freeform defaults mesh_type="hilbert" and
+        # uncertainty="statistical". Cube also defaults cube_mesh="channel"
+        # and cube_prior="per-channel". Legacy uncertainty_map still works.
+        # Pass-through: pb_in_model (true-sky mesh via autoarray dataset PB;
+        # sparse only), inversion, posterior_samples, …
+        # (pb_factor is taken from primary_beam). morphology_samples also
+        # requests that many posterior draws.
         "pyuvimage": {},
         # the map is built from the same data the kinematics are fitted to, so
         # the kinematic errors leave out the map's uncertainty; this many
-        # perturbed maps are re-fitted (L-BFGS from the best fit) to measure it
+        # maps are re-fitted (L-BFGS from the best fit) to measure it
         "morphology_samples": 0,
     },
     "priors": {},
@@ -83,9 +91,9 @@ DEFAULTS: dict[str, Any] = {
     "write_cubes": True,
     "write_plots": True,
     "n_plot_channels": 12,
-    # bright mask for moment 1/2 and the aperture spectrum (dirty-model m0):
-    # keep pixels with m0 > max(snr * σ₀, peak_fraction * peak)
-    "moment_mask_snr": 5.0,
+    # per-channel mask for moment 1/2 (dirty model): keep voxels with I_k > snr * σ_k;
+    # aperture spectrum / contours also OR that mask and apply peak_fraction on m0
+    "moment_mask_snr": 3.0,
     "moment_mask_peak_fraction": 0.1,
 }
 
@@ -146,6 +154,10 @@ def validate_settings(s: dict) -> None:
         raise ValueError("fov must be positive")
     if s["surface_brightness"]["type"] not in ("analytic", "freeform"):
         raise ValueError("surface_brightness.type must be 'analytic' or 'freeform'")
+    imaging = str(s["surface_brightness"].get("imaging", "mfs")).lower()
+    if imaging not in ("cube", "mfs"):
+        raise ValueError("surface_brightness.imaging must be 'cube' or 'mfs'")
+    s["surface_brightness"]["imaging"] = imaging
     from .models import BACKENDS
 
     if s["model"]["backend"] not in BACKENDS:

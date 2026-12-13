@@ -244,23 +244,59 @@ def write_cubes(products: CubeProducts, uvd, geometry, spectral, out: Path, extr
 
 
 # ---------------------------------------------------------------- plots
-def moments(cube: np.ndarray, velocities: np.ndarray, dv: float, mask: np.ndarray | None = None):
+def channel_bright_mask(
+    cube: np.ndarray,
+    rms: np.ndarray | float,
+    snr: float = 3.0,
+) -> np.ndarray:
+    """Per-channel voxels with ``cube[k] > snr * σ_k`` (same shape as ``cube``)."""
+    snr = float(snr)
+    if snr < 0:
+        raise ValueError(f"moment_mask_snr must be >= 0, got {snr}")
+    rms = np.asarray(rms, dtype=float)
+    if rms.ndim == 0:
+        thr = np.full(cube.shape[0], float(rms) * snr, dtype=float)
+    else:
+        thr = np.asarray(rms, dtype=float) * snr
+        if thr.shape[0] != cube.shape[0]:
+            raise ValueError(
+                f"rms length {thr.shape[0]} does not match n_chan={cube.shape[0]}"
+            )
+    return cube > thr[:, None, None]
+
+
+def moments(
+    cube: np.ndarray,
+    velocities: np.ndarray,
+    dv: float,
+    mask: np.ndarray | None = None,
+    *,
+    channel_mask: np.ndarray | None = None,
+):
+    """Moment 0 (full cube) and moment 1.
+
+    Optional ``channel_mask`` (nchan, ny, nx) includes only those voxels in the
+    mom1 sum. Optional 2D ``mask`` blanks mom1 after (legacy / display).
+    """
     m0 = cube.sum(axis=0) * dv
-    if mask is None:
-        mask = m0 > 0
+    work = np.where(channel_mask, cube, 0.0) if channel_mask is not None else cube
+    w = work.sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        m1 = (cube * velocities[:, None, None]).sum(axis=0) / cube.sum(axis=0)
+        m1 = (work * velocities[:, None, None]).sum(axis=0) / w
+    if mask is None:
+        mask = w > 0
     m1 = np.where(mask, m1, np.nan)
     return m0, m1
 
 
 def summary_figure(products: CubeProducts, geometry, spectral, out: Path, title: str = "",
-                   n_channels: int = 12, moment_mask_snr: float = 5.0,
+                   n_channels: int = 12, moment_mask_snr: float = 3.0,
                    moment_mask_peak_fraction: float = 0.1) -> Path:
     """Compact overview: moments + spectrum on top, channel strips below.
 
     Channel strips are dirty data / dirty model / residual÷σ (raw residual
     omitted). Constrained layout + tight save keep axis labels inside the PNG.
+    Mom1 uses the per-channel dirty-model SNR mask (``moment_mask_snr``).
     """
     import matplotlib
 
@@ -270,15 +306,16 @@ def summary_figure(products: CubeProducts, geometry, spectral, out: Path, title:
     v = spectral.velocities_kms
     dv = spectral.dv_kms
     extent = _sky_extent(geometry)
-    d0, d1 = moments(products.dirty_data, v, dv)
-    m0, m1 = moments(products.dirty_model, v, dv)
+    chan_mask = channel_bright_mask(
+        products.dirty_model, products.rms, moment_mask_snr,
+    )
+    d0, d1 = moments(products.dirty_data, v, dv, channel_mask=chan_mask)
+    m0, m1 = moments(products.dirty_model, v, dv, channel_mask=chan_mask)
     r0, _ = moments(products.dirty_residual, v, dv)
     mask, rms0 = bright_mask(
         products, spectral,
         snr=moment_mask_snr, peak_fraction=moment_mask_peak_fraction,
     )
-    d1 = np.where(mask, d1, np.nan)
-    m1 = np.where(mask, m1, np.nan)
 
     idx = np.unique(np.linspace(0, len(v) - 1, min(n_channels, len(v))).round().astype(int))
     ncol = len(idx)
@@ -371,15 +408,16 @@ def bright_mask(
     products: CubeProducts,
     spectral,
     *,
-    snr: float = 5.0,
+    snr: float = 3.0,
     peak_fraction: float = 0.1,
 ) -> tuple[np.ndarray, float]:
-    """Where the model moment-0 is bright for moment 1/2 and the aperture spectrum.
+    """2D aperture for the spectrum / contours from the per-channel model mask.
 
-    Pixels with ``m0 > max(snr * σ₀, peak_fraction * peak(m0))``; if several
-    islands remain (dirty-beam sidelobes), keep the one holding the peak.
-    ``snr`` and ``peak_fraction`` are the plot settings ``moment_mask_snr`` /
-    ``moment_mask_peak_fraction``.
+    Start from voxels with ``model[k] > snr * σ_k``, OR over channels, then keep
+    pixels with ``m0 > peak_fraction * peak(m0)``. If several islands remain
+    (dirty-beam sidelobes), keep the one holding the peak. ``snr`` /
+    ``peak_fraction`` are ``moment_mask_snr`` / ``moment_mask_peak_fraction``.
+    Also returns the integrated mom0 noise ``σ₀`` for residual panels.
     """
     from scipy.ndimage import label
 
@@ -395,9 +433,11 @@ def bright_mask(
     dv = spectral.dv_kms
     m0 = products.dirty_model.sum(axis=0) * dv
     rms0 = float(np.median(products.rms)) * dv * np.sqrt(len(spectral.velocities_kms))
+    chan = channel_bright_mask(products.dirty_model, products.rms, snr)
+    mask = chan.any(axis=0)
     peak = float(np.nanmax(m0)) if np.isfinite(m0).any() else 0.0
-    threshold = max(snr * rms0, peak_fraction * peak)
-    mask = m0 > threshold
+    if peak_fraction > 0 and peak > 0:
+        mask = mask & (m0 > peak_fraction * peak)
     # dirty-beam sidelobes make islands; keep the one holding the peak
     labels, n = label(mask)
     if n > 1:
@@ -408,11 +448,18 @@ def bright_mask(
 
 def moment_maps_figure(
     products: CubeProducts, geometry, spectral, out: Path, title: str = "",
-    moment_mask_snr: float = 5.0, moment_mask_peak_fraction: float = 0.1,
+    moment_mask_snr: float | None = 3.0, moment_mask_peak_fraction: float = 0.1,
 ) -> Path:
     """Moments 0, 1, 2 of the dirty data and dirty model, and the residual
-    moment 0 with its per-pixel noise. Moments 1 and 2 are read inside the
-    bright mask; the residual moment-0 colour scale is in sigma."""
+    moment 0 with its per-pixel noise. Moments 1 and 2 use a per-channel
+    mask (no global 2D blanking or contours). The residual moment-0 colour
+    scale is in sigma.
+
+    With ``moment_mask_snr`` set, keep dirty-model voxels above that many
+    ``σ_k``. With ``moment_mask_snr=None``, keep every positive intrinsic
+    ``model_cube`` voxel (all model pixels). ``moment_mask_peak_fraction`` is
+    accepted for call-site compatibility and unused here.
+    """
     import matplotlib
 
     matplotlib.use("Agg")
@@ -421,26 +468,30 @@ def moment_maps_figure(
     v = spectral.velocities_kms
     dv = spectral.dv_kms
     extent = _sky_extent(geometry)
-    mask, rms0 = bright_mask(
-        products, spectral,
-        snr=moment_mask_snr, peak_fraction=moment_mask_peak_fraction,
-    )
+    if moment_mask_snr is None:
+        chan_mask = np.asarray(products.model_cube) > 0
+    else:
+        chan_mask = channel_bright_mask(
+            products.dirty_model, products.rms, moment_mask_snr,
+        )
+    rms0 = float(np.median(products.rms)) * dv * np.sqrt(len(v))
 
     def moments3(cube):
         m0 = cube.sum(axis=0) * dv
-        c = np.clip(cube, 0, None)
+        c = np.where(chan_mask, np.clip(cube, 0, None), 0.0)
         w = c.sum(axis=0)
         with np.errstate(invalid="ignore", divide="ignore"):
             m1 = (c * v[:, None, None]).sum(axis=0) / w
             m2 = np.sqrt(np.clip((c * (v[:, None, None] - m1) ** 2).sum(axis=0) / w, 0, None))
-        return m0, np.where(mask, m1, np.nan), np.where(mask, m2, np.nan)
+        ok = w > 0
+        return m0, np.where(ok, m1, np.nan), np.where(ok, m2, np.nan)
 
     d = moments3(products.dirty_data)
     m = moments3(products.dirty_model)
     r0 = products.dirty_residual.sum(axis=0) * dv
 
     vmax0 = float(np.nanmax(np.abs(d[0])))
-    vsys = float(np.nanmedian(m[1][mask])) if mask.any() else 0.0
+    vsys = float(np.nanmedian(m[1])) if np.isfinite(m[1]).any() else 0.0
     vlim = float(np.nanmax(np.abs(np.nan_to_num(m[1] - vsys)))) or 1.0
     s2 = float(np.nanmax(np.nan_to_num(m[2]))) or 1.0
 
@@ -457,9 +508,6 @@ def moment_maps_figure(
             im = _show(ax, mom[j], extent, cmap=cmap, vmin=lo, vmax=hi)
             ax.set_title(f"{label}: {name}", fontsize=9)
             fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
-            if mask.any():
-                ax.contour(np.flipud(mask).astype(float), levels=[0.5], extent=extent,
-                           origin="lower", colors="w", linewidths=0.5, alpha=0.6)
     ax = axes[2, 0]
     im = _show(ax, r0 / rms0, extent, cmap="RdBu_r", vmin=-5, vmax=5)
     ax.set_title(f"residual moment 0 [σ]  (σ = {rms0:.3g} Jy/beam km/s)", fontsize=9)

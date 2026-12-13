@@ -133,7 +133,11 @@ def prepare_surface_brightness(
             snr_threshold=sb_cfg["snr_threshold"],
             pb_correction=bool(pb_cfg["enabled"]),
             dish_diameter_m=pb_cfg["dish_diameter_m"],
+            pb_factor=float(pb_cfg["pb_factor"]),
             pyuvimage_kwargs=sb_cfg["pyuvimage"],
+            # correlated draws for morphology_samples (pyuvimage --posterior-samples)
+            posterior_samples=int(sb_cfg.get("morphology_samples") or 0),
+            imaging=sb_cfg.get("imaging", "cube"),
         )
     if sb.total_flux <= 0:
         raise RuntimeError("the freeform surface-brightness map holds no flux")
@@ -507,7 +511,7 @@ def morphology_scatter(settings, sb, transformer, geometry, spectral, model, bes
     """Re-fit ``n`` perturbed surface-brightness maps and report the scatter
     of the maximum-likelihood kinematics: the part of the error budget the
     main fit cannot see because the map was fixed from the same data."""
-    if sb.uncertainty_jykms is None:
+    if sb.uncertainty_jykms is None and sb.posterior_offsets_jykms is None:
         logger.warning("morphology_samples requested but the map has no uncertainty; skipped")
         return {"n_samples": 0, "note": "map has no uncertainty"}
     names = results.free_names(model)
@@ -519,7 +523,11 @@ def morphology_scatter(settings, sb, transformer, geometry, spectral, model, bes
         **(model_cfg["options"] or {}),
     }
     rows = []
-    logger.info("morphology: re-fitting %d perturbed surface-brightness maps ...", n)
+    use_post = sb.posterior_offsets_jykms is not None and len(sb.posterior_offsets_jykms) > 0
+    logger.info(
+        "morphology: re-fitting %d surface-brightness maps (%s) ...",
+        n, "pyuvimage posterior draws" if use_post else "independent pixel noise",
+    )
     parameter_cls = DiscParameters
     if model_cfg["rotation_curve"] == "rings":
         free = parse_free_ring_params(
@@ -546,8 +554,13 @@ def morphology_scatter(settings, sb, transformer, geometry, spectral, model, bes
     scatter = dict(zip(names, arr.std(axis=0, ddof=1).tolist() if n > 1 else [0.0] * len(names)))
     out_rec = {
         "n_samples": n,
-        "method": "independent Gaussian perturbation of the map per pixel by its 1-sigma "
-                  "uncertainty; L-BFGS re-fit from the best fit",
+        "method": (
+            "pyuvimage correlated posterior draws of the freeform map; L-BFGS re-fit "
+            "from the best fit"
+            if use_post else
+            "independent Gaussian perturbation of the map per pixel by its 1-sigma "
+            "uncertainty; L-BFGS re-fit from the best fit"
+        ),
         "scatter_1sigma": scatter,
         "samples": {n_: arr[:, i].tolist() for i, n_ in enumerate(names)},
     }

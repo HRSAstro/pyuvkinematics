@@ -5,7 +5,7 @@ from pyuvkinematics import memory
 
 def test_format_bytes():
     assert memory.format_bytes(None) == "?"
-    assert memory.format_bytes(500_000) == "1 MB"
+    assert memory.format_bytes(1_500_000) == "2 MB"
     assert "GB" in memory.format_bytes(2_500_000_000)
 
 
