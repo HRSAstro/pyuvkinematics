@@ -6,3 +6,11 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# fit outputs
+out/
+output/
+
+# stray files
+NONE_2drings.txt
+/:

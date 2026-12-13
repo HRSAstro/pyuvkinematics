@@ -1,6 +1,0 @@
-{
-    "total_iterations": 128,
-    "clipper": "ClipperPriorBox",
-    "time": "91.76707816123962",
-    "class_path": "autofit.non_linear.samples.samples.Samples"
-}

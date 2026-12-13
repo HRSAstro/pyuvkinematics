@@ -1,9 +1,0 @@
-Total Samples = 2117
-Clipper = ClipperPriorBox
-Clipped Lane-Steps = not measured (bounds enforced by scipy)
-Time To Run = 0:01:23.893636
-Time Per Sample (seconds) = 0.03962854793964831
-Log Likelihood Function Evaluation Time (seconds) = 0.07218790054321289
-Expected Time To Run (seconds) = 0:02:32.821785
-Speed Up Factor (e.g. due to parallelization) = 1.8216135610266126
-Visualization Time (seconds) = 1.063647985458374
